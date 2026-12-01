@@ -1,6 +1,6 @@
 dependencies:
 - name: unrelated-mcp-postgres
   repository: file://../unrelated-mcp-postgres
-  version: 1.1.0
-digest: sha256:ef14759e8a4fd8bd91187f2e299e581e0929165b84f90edf5b1ed91889579780
-generated: "2026-11-19T23:54:46.301770987+04:00"
+  version: 1.1.1
+digest: sha256:d1d5a0bc0f467ac2d47c495666fc4734593973ed017c3ca0a0c941f6deafe99e
+generated: "2026-12-01T15:22:42.11243848+04:00"
