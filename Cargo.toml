@@ -25,7 +25,7 @@ getrandom = "0.4.3"
 hex = "0.4.3"
 hmac = "0.13.0"
 hostname = "0.4.2"
-jsonschema = { version = "0.61.2", default-features = false }
+jsonschema = { version = "0.63.2", default-features = false }
 jsonwebtoken = "12.0.0"
 k8s-openapi = "0.29.0"
 keyring = "4.2.0"
@@ -41,12 +41,12 @@ reqwest = { version = "0.13.5", default-features = false }
 rmcp = "3.11.0"
 rpassword = "7.5.5"
 rsa = "0.10.0"
-rusty_paseto = "0.10.1"
+rusty_paseto = { version = "0.10.1", default-features = false, features = ["batteries_included", "v4_local"] }
 schemars = "1.2.3"
 serde = "1.0.229"
 serde-saphyr = "2.2.0"
 serde_json = "1.0.154"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false }
 # RMCP exposes these stream types in its public transport API.
 sse-stream = "0.2.6"

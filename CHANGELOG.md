@@ -1,5 +1,11 @@
 # Changelog
 
+## Gateway, Adapter, and Web UI 1.1.1
+
+- Updated the Rust URL parser and Kubernetes client to address security advisories. Gateway session tokens remain compatible with 1.1.0. The Gateway now enables only the PASETO local-token support it uses, removing the affected Ed25519 dependency.
+- Updated UI dependencies and patched the Windows development dependency `cross-spawn`.
+- Rebuilt the migrator image with patched Alpine MariaDB client packages.
+
 ## Gateway, Adapter, and Web UI 1.1.0
 
 - The Adapter and compact CLI proxy support opt-in MCP 2026-07-28 discovery, continuations, tasks, and subscriptions. Legacy initialization remains the default.
