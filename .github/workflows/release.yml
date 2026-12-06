@@ -161,7 +161,7 @@ jobs:
           (cd dist && sha256sum *.tgz *.yml *.env > deployment-SHA256SUMS)
 
       - name: Upload deployment packages
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           prerelease: ${{ steps.deployment_meta.outputs.prerelease == 'true' }}
