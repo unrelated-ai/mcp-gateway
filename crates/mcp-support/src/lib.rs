@@ -1,6 +1,7 @@
 //! Shared wire helpers for the Gateway and Adapter.
 use base64::Engine as _;
 
+pub mod contracts;
 pub mod headers;
 pub mod native;
 pub mod timeouts;
