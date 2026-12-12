@@ -242,8 +242,8 @@ async fn profile_audit_policy_controls_logging_on_both_replicas() -> anyhow::Res
         probe_policy(&pool, data, profile, "metadata").await?;
     }
     assert_tool_calls(&admin, &pool, &first.data_base, &second.data_base).await?;
-    assert_api_guards(&admin, &tenant, &pool, profile, &path, &admin_path).await?;
-    Ok(())
+    assert_call_outcomes(&admin, &pool, &first.data_base).await?;
+    assert_api_guards(&admin, &tenant, &pool, profile, &path, &admin_path).await
 }
 
 async fn assert_api_guards(
@@ -381,13 +381,24 @@ async fn assert_tool_calls(
             assert_eq!(result["content"][0]["text"], "audit-tool-response");
             let started = Instant::now();
             loop {
-                let row = sqlx::query("select ok, meta, tool_ref from audit_events where id>$1 and profile_id=$2 and action='mcp.tools_call' order by id desc limit 1").bind(before).bind(profile).fetch_optional(pool).await?;
+                let row = sqlx::query("select ok, meta, tool_ref, duration_ms from audit_events where id>$1 and profile_id=$2 and action='mcp.tools_call' order by id desc limit 1").bind(before).bind(profile).fetch_optional(pool).await?;
                 if let Some(row) = row {
                     assert_ne!(level, "off");
                     assert!(row.try_get::<bool, _>("ok")?);
                     assert_eq!(row.try_get::<String, _>("tool_ref")?, "audit-remote:echo");
-                    // Even payload detail does not persist full tool bodies.
-                    assert_eq!(row.try_get::<Value, _>("meta")?, json!({}));
+                    let meta = row.try_get::<Value, _>("meta")?;
+                    let elapsed: i64 = row.try_get("duration_ms")?;
+                    if level == "summary" {
+                        assert_eq!(meta, json!({}));
+                    } else {
+                        let first = meta["firstResponseMs"].as_i64().context("first response")?;
+                        assert!((0..=elapsed).contains(&first));
+                        assert!(matches!(meta["transport"].as_str(), Some("json" | "sse")));
+                        assert_eq!(meta["outcome"], "success");
+                        assert_eq!(meta["attempts"], 1);
+                        // Even payload detail does not persist full tool bodies.
+                        assert_eq!(meta.as_object().unwrap().len(), 4);
+                    }
                     break;
                 }
                 if level == "off" && started.elapsed() > Duration::from_secs(1) {
@@ -425,5 +436,140 @@ async fn assert_tool_calls(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     remote.stop().await;
+    Ok(())
+}
+
+async fn outcome_upstream(axum::Json(request): axum::Json<Value>) -> axum::response::Response {
+    use axum::{Json, response::IntoResponse as _};
+    let id = &request["id"];
+    let reply = |result| Json(json!({"jsonrpc":"2.0","id":id,"result":result}));
+    match request["method"].as_str() {
+        Some("initialize") => return ([("mcp-session-id", "fixture")], reply(json!({
+            "protocolVersion": request["params"]["protocolVersion"], "capabilities":{"tools":{}},
+            "serverInfo":{"name":"audit","version":"1"}
+        }))).into_response(),
+        Some("tools/list") => return reply(json!({
+            "tools":[{"name":"check","inputSchema":{"type":"object"}}]
+        })).into_response(),
+        Some("tools/call") => {}
+        _ => return StatusCode::ACCEPTED.into_response(),
+    }
+    let number = id.as_u64().unwrap();
+    let body = reply(json!({"content":[],"isError":matches!(number, 12 | 14)}));
+    match number {
+        11 | 12 => body.into_response(),
+        16 => StatusCode::ACCEPTED.into_response(),
+        _ => {
+            let progress = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":0.5}});
+            let mut events = vec![progress];
+            if number != 15 {
+                events.push(body.0);
+            }
+            axum::response::Sse::new(futures::stream::iter(events.into_iter().map(|msg| {
+                Ok::<_, std::convert::Infallible>(
+                    axum::response::sse::Event::default().data(msg.to_string()),
+                )
+            })))
+            .into_response()
+        }
+    }
+}
+
+async fn wire_reply(
+    url: &str,
+    session: &str,
+    id: u64,
+) -> anyhow::Result<(StatusCode, String, String)> {
+    let response = Client::new().post(url)
+        .header("mcp-session-id", session)
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"check","arguments":{}}}))
+        .send().await?;
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .map_or("", |v| v.to_str().unwrap())
+        .to_owned();
+    Ok((response.status(), content_type, response.text().await?))
+}
+
+async fn assert_call_outcomes(admin: &Api, pool: &PgPool, base: &str) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let upstream = format!("http://{}/mcp", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new().route("/mcp", axum::routing::post(outcome_upstream));
+        axum::serve(listener, app).await.unwrap();
+    });
+    admin
+        .json(
+            Method::POST,
+            "/admin/v1/upstreams",
+            json!({"id":"outcomes","enabled":true,"endpoints":[{"id":"one","url":upstream}]}),
+        )
+        .await?;
+    let profile = Uuid::new_v4();
+    admin.json(Method::POST, "/admin/v1/profiles", json!({"id":profile,"tenantId":TENANT,"name":"Audit outcomes","enabled":true,"upstreams":["outcomes"],"dataPlaneAuth":{"mode":"disabled"}})).await?;
+    let gateway = format!("{base}/{profile}/mcp");
+    let session = common::mcp::McpSession::connect(gateway.clone(), None).await?;
+    let cases = [
+        (11, "success"),
+        (12, "tool_error"),
+        (13, "success"),
+        (14, "tool_error"),
+        (15, "tool_call_incomplete"),
+        (16, "tool_call_accepted"),
+    ];
+    for (id, _) in cases {
+        let direct = wire_reply(&upstream, "fixture", id).await?;
+        let proxied = wire_reply(&gateway, session.session_id(), id).await?;
+        // The Gateway has always reserialized JSON through RMCP. Object key
+        // order may differ from the upstream, but the legacy bytes must match.
+        assert_eq!((proxied.0, &proxied.1), (direct.0, &direct.1));
+        if direct.1 == "application/json" {
+            let legacy: rmcp::model::ServerJsonRpcMessage = serde_json::from_str(&direct.2)?;
+            assert_eq!(proxied.2, serde_json::to_string(&legacy)?);
+            assert_eq!(
+                serde_json::from_str::<Value>(&proxied.2)?,
+                serde_json::from_str::<Value>(&direct.2)?
+            );
+        } else {
+            assert_eq!(proxied.2, direct.2, "wire response for request {id}");
+        }
+    }
+    server.abort();
+
+    let start = Instant::now();
+    let rows = loop {
+        let rows = sqlx::query("select ok, meta, duration_ms from audit_events where profile_id=$1 and action='mcp.tools_call' order by id")
+            .bind(profile).fetch_all(pool).await?;
+        if rows.len() >= cases.len() {
+            break rows;
+        }
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(5), "missing calls");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(rows.len(), cases.len());
+    for (row, (id, outcome)) in rows.iter().zip(cases) {
+        assert_eq!(row.try_get::<Value, _>("meta")?["outcome"], outcome);
+        assert_eq!(row.try_get::<bool, _>("ok")?, outcome == "success");
+        assert_eq!(
+            row.try_get::<Option<i64>, _>("duration_ms")?.is_some(),
+            id < 15
+        );
+    }
+    let stats = admin
+        .json(
+            Method::GET,
+            &format!(
+                "/admin/v1/tenants/{TENANT}/audit/analytics/tool-calls/by-tool?profileId={profile}"
+            ),
+            Value::Null,
+        )
+        .await?;
+    let items = stats["items"].as_array().context("tool analytics")?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["total"], 6);
+    assert_eq!(items[0]["ok"], 2);
+    assert_eq!(items[0]["err"], 4);
     Ok(())
 }

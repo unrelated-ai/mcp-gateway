@@ -1760,47 +1760,30 @@ sharedSources:
     Ok(())
 }
 
+struct Capture(tokio::sync::mpsc::UnboundedSender<crate::audit::AuditEvent>);
+
+#[async_trait]
+impl crate::audit::AuditSink for Capture {
+    async fn record(&self, event: crate::audit::AuditEvent) {
+        let _ = self.0.send(event);
+    }
+    async fn tenant_default_level(&self, _: &str) -> crate::audit::AuditLevel {
+        crate::audit::AuditLevel::Metadata
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-#[tokio::test]
-async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() {
-    let seen_timeout_ms = Arc::new(Mutex::new(None::<u64>));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let app = Router::new().route(
-        "/mcp",
-        post({
-            let seen_timeout_ms = seen_timeout_ms.clone();
-            let calls = calls.clone();
-            move |axum::Json(v): axum::Json<serde_json::Value>| async move {
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                let timeout_ms = v
-                    .get("params")
-                    .and_then(|p| p.get("_meta"))
-                    .and_then(|m| m.get("unrelated"))
-                    .and_then(|m| m.get("timeoutMs"))
-                    .and_then(serde_json::Value::as_u64);
-                *seen_timeout_ms.lock().expect("lock") = timeout_ms;
-
-                // Fail the first attempt to force a retry.
-                if n == 0 {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "try again").into_response();
-                }
-
-                let id = v.get("id").cloned().unwrap_or_else(|| serde_json::json!(1));
-                let resp = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": "ok" }],
-                        "isError": false
-                    }
-                });
-                axum::Json(resp).into_response()
-            }
-        }),
-    );
+async fn audited_call(
+    app: Router,
+) -> (
+    axum::response::Response,
+    tokio::sync::mpsc::UnboundedReceiver<crate::audit::AuditEvent>,
+    tokio::task::JoinHandle<()>,
+) {
     let (base, handle) = start_server(app).await;
     let url = format!("{base}/mcp");
 
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let store = Arc::new(TestStore {
         profiles: HashMap::new(),
         upstreams: HashMap::from([(
@@ -1824,7 +1807,7 @@ async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() 
         http: crate::outbound_safety::UpstreamHttpClients::new().unwrap(),
         oauth: None,
         shutdown: CancellationToken::new(),
-        audit: Arc::new(crate::audit::NoopAuditSink),
+        audit: Arc::new(Capture(tx)),
         catalog: Arc::new(SharedCatalog::default()),
         tenant_catalog: Arc::new(TenantCatalog::new()),
         contracts: Arc::new(ContractTracker::new()),
@@ -1923,8 +1906,54 @@ async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() 
         0,
     )
     .await
-    .expect("tool call ok");
+    .unwrap_or_else(|response| response);
 
+    (resp, rx, handle)
+}
+
+#[tokio::test]
+async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() {
+    let seen_timeout_ms = Arc::new(Mutex::new(None::<u64>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/mcp",
+        post({
+            let seen_timeout_ms = seen_timeout_ms.clone();
+            let calls = calls.clone();
+            move |axum::Json(v): axum::Json<serde_json::Value>| async move {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                let timeout_ms = v
+                    .get("params")
+                    .and_then(|p| p.get("_meta"))
+                    .and_then(|m| m.get("unrelated"))
+                    .and_then(|m| m.get("timeoutMs"))
+                    .and_then(serde_json::Value::as_u64);
+                *seen_timeout_ms.lock().expect("lock") = timeout_ms;
+
+                // Fail the first attempt to force a retry.
+                if n == 0 {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "try again").into_response();
+                }
+
+                let id = v.get("id").cloned().unwrap_or_else(|| serde_json::json!(1));
+                let resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": "ok" }],
+                        "isError": false
+                    }
+                });
+                axum::Json(resp).into_response()
+            }
+        }),
+    );
+    let (resp, mut events, handle) = audited_call(app).await;
+    let event = events.try_recv().expect("retry outcome");
+    assert!(event.ok);
+    assert_eq!(event.meta["attempts"], 2);
+    assert_eq!(event.meta["outcome"], "success");
+    assert!(events.try_recv().is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2, "should retry once");
     let timeout_ms = seen_timeout_ms.lock().expect("lock").expect("timeout meta");
     assert!(timeout_ms > 0);
@@ -1936,6 +1965,8 @@ async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() 
 
     handle.abort();
 }
+
+mod call_outcomes;
 
 mod request_context;
 

@@ -696,8 +696,9 @@ test("audit loads older pages, preserves rows on failure, and scopes outcome to 
       tsUnixSecs: 1700000000,
       action: "mcp.tools_call",
       toolRef: `tool-${before - i - 1}`,
-      ok: true,
-      meta: {},
+      ok: before - i !== 251,
+      errorKind: before - i === 251 ? "tool_call_accepted" : null,
+      meta: before - i === 251 ? { firstResponseMs: 12 } : {},
     }));
     await route.fulfill({ json: { events } });
   });
@@ -719,6 +720,10 @@ test("audit loads older pages, preserves rows on failure, and scopes outcome to 
   await expect(page.getByRole("combobox", { name: "Profile", exact: true })).toHaveValue(profileId);
   await page.getByRole("combobox", { name: "Time range" }).selectOption("all");
   await expect(page.getByText("tool-250", { exact: true })).toBeVisible();
+  await page.getByText("Accepted", { exact: true }).click();
+  await expect(page.getByText("First response", { exact: true })).toBeVisible();
+  await expect(page.getByText("12ms", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Load more events", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Could not load events" })).toContainText(
     "Audit temporarily unavailable",
