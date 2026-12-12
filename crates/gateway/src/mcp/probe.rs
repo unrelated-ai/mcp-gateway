@@ -444,7 +444,8 @@ fn merge_probe(profile: &Profile, outcomes: Vec<SourceOutcome>) -> ProbedProfile
         templates.push((id.clone(), result.catalogs.templates));
         prompts.push((id.clone(), result.catalogs.prompts));
     }
-    let merged = surface::merge_tools_surface(&profile.id, profile, tools.clone());
+    let merged =
+        surface::merge_tools_surface(&profile.id, profile, tools, surface::ToolView::Editor);
     for source in &mut sources {
         source.tools_count = merged
             .per_source_tool_counts
@@ -472,7 +473,7 @@ fn merge_probe(profile: &Profile, outcomes: Vec<SourceOutcome>) -> ProbedProfile
     ProbedProfileSurface {
         sources,
         tools: merged.tools,
-        all_tools: surface::merge_tools_for_probe(&profile.id, profile, tools),
+        all_tools: merged.all_tools,
         resources: all_resources
             .iter()
             .filter(|e| e.enabled)

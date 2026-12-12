@@ -175,6 +175,15 @@ export function ToolsNewTab({
         toolOverrides: nextTransforms.toolOverrides,
       },
     }));
+    if (
+      allTools.some(
+        (tool) =>
+          (nextTransforms.toolOverrides[tool.originalName]?.rename || tool.originalName) !==
+          tool.baseName,
+      )
+    ) {
+      onProbe();
+    }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: qk.profile(profile.id) }),
       queryClient.invalidateQueries({ queryKey: qk.profiles() }),
@@ -269,7 +278,12 @@ export function ToolsNewTab({
               description={showDisabledTools ? "Shows enabled + disabled" : "Hides disabled tools"}
               switchSide="right"
             />
-            <Button variant="secondary" onClick={onProbe} loading={probePending}>
+            <Button
+              variant="secondary"
+              onClick={onProbe}
+              disabled={toolsPending}
+              loading={probePending}
+            >
               {probePending ? "Probing…" : "Probe surface"}
             </Button>
           </div>
@@ -312,7 +326,7 @@ export function ToolsNewTab({
                       key={key}
                       tool={t}
                       selected={isSelected}
-                      togglingDisabled={toolsPending}
+                      togglingDisabled={toolsPending || probePending}
                       onClick={() => setSelectedKey(key)}
                       onToggleEnabled={(enabled) => onSetToolEnabled(stableRef, enabled)}
                     />

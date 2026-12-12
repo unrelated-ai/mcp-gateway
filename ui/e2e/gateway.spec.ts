@@ -1325,3 +1325,78 @@ test("resource and prompt controls persist, retry, preview, and preserve tool tr
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("tool toggles keep editor names aligned with MCP tools/list", async ({ page }) => {
+  const headers = { Authorization: `Bearer ${tenantToken}` };
+  const sources = ["catalog-left", "catalog-right"];
+  for (const source of sources) {
+    const reply = await page.request.put(`${stack.adminBase}/tenant/v1/tool-sources/${source}`, {
+      headers,
+      data: {
+        type: "http",
+        enabled: true,
+        baseUrl: stack.httpBase,
+        tools: { ping: { method: "GET", path: "/ping" } },
+      },
+    });
+    expect(reply.ok(), await reply.text()).toBeTruthy();
+  }
+  const created = await page.request.post(`${stack.adminBase}/tenant/v1/profiles`, {
+    headers,
+    data: {
+      name: "Overlapping catalog",
+      upstreams: [],
+      sources,
+      dataPlaneAuth: { mode: "disabled" },
+      mcp: { modernProtocol: true },
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { id } = await created.json();
+  const expectNames = async (expected: string[]) => {
+    await expect(
+      page.locator('[role=button][title$=":ping"]:has([aria-checked=true]) code'),
+    ).toHaveText(expected);
+    const reply = await page.request.post(`${stack.dataBase}/${id}/mcp`, {
+      headers: {
+        Accept: "application/json, text/event-stream",
+        "Mcp-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/list",
+      },
+      data: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "catalog-test", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      },
+    });
+    const text = await reply.text();
+    expect(reply.ok(), text).toBeTruthy();
+    const event = text.split("\n").find((line) => line.startsWith("data:"));
+    const result = JSON.parse(event ? event.slice(5) : text).result;
+    expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(expected);
+  };
+  await page.goto(`${stack.uiBase}/profiles/${id}`);
+  await page.getByRole("button", { name: "Probe surface", exact: true }).click();
+  await expectNames(["catalog-left:ping", "catalog-right:ping"]);
+  const toggle = (source: string) =>
+    page.locator(`[role=button][title="${source}:ping"]`).getByRole("switch");
+  await toggle("catalog-right").click();
+  await expectNames(["ping"]);
+  await toggle("catalog-left").click();
+  await expectNames([]);
+  await toggle("catalog-right").click();
+  await expectNames(["ping"]);
+  await toggle("catalog-left").click();
+  await expectNames(["catalog-left:ping", "catalog-right:ping"]);
+  const profile = await page.request.get(`${stack.adminBase}/tenant/v1/profiles/${id}`, {
+    headers,
+  });
+  expect((await profile.json()).tools.sort()).toEqual(["catalog-left:ping", "catalog-right:ping"]);
+});

@@ -44,6 +44,7 @@ pub(super) struct ToolSourceTools {
 
 #[derive(Debug)]
 pub(super) struct ToolSurfaceMerge {
+    pub(super) all_tools: Vec<ProbeTool>,
     pub(super) tools: Vec<rmcp::model::Tool>,
     pub(super) routes: HashMap<String, ToolRoute>,
     pub(super) ambiguous_names: HashSet<String>,
@@ -68,16 +69,23 @@ pub(crate) struct ProbeTool {
     pub(crate) original_params: Vec<String>,
 }
 
-pub(super) fn merge_tools_surface(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolView {
+    Active,
+    Editor,
+}
+
+fn tool_candidates(
     profile_id: &str,
     profile: &crate::store::Profile,
     sources: Vec<ToolSourceTools>,
-) -> ToolSurfaceMerge {
+    view: ToolView,
+) -> Vec<ToolRecord> {
     let mut records: Vec<ToolRecord> = Vec::new();
-    let mut per_source_tool_counts: HashMap<String, usize> = HashMap::new();
 
     for source in sources {
         let mut seen: HashSet<String> = HashSet::new();
+        let mut disabled_names = HashSet::new();
         for mut tool in source.tools {
             let original_name = tool.name.to_string();
             let original_input_schema = tool.input_schema.clone();
@@ -85,22 +93,19 @@ pub(super) fn merge_tools_surface(
                 continue;
             }
 
-            // Schema transforms (param renames + default surface).
-            let mut schema = serde_json::Value::Object(tool.input_schema.as_ref().clone());
-            profile
-                .transforms
-                .apply_schema_transforms(&original_name, &mut schema);
-            if let serde_json::Value::Object(obj) = schema {
-                tool.input_schema = Arc::new(obj);
-            }
-
-            // Apply optional per-profile allowlist (if configured).
-            //
-            // IMPORTANT: allowlisting is keyed by `<source_id>:<original_tool_name>` so tool renames
-            // (transforms) do not change enablement.
-            if !tool_is_enabled(profile, &source.source_id, &original_name) {
+            // Allowlisting always uses the original identity. A disabled candidate
+            // must never reserve an active name, even after a rename.
+            let enabled = tool_is_enabled(profile, &source.source_id, &original_name);
+            if !enabled
+                && (view == ToolView::Active || !disabled_names.insert(original_name.clone()))
+            {
                 continue;
             }
+            let original_description = if view == ToolView::Editor {
+                tool.description.as_deref().map(str::to_owned)
+            } else {
+                None
+            };
 
             // Tool name transforms.
             tool.name = Cow::Owned(
@@ -121,7 +126,7 @@ pub(super) fn merge_tools_surface(
             }
 
             let exposed = tool.name.to_string();
-            if !seen.insert(exposed.clone()) {
+            if enabled && !seen.insert(exposed.clone()) {
                 tracing::warn!(
                     profile_id = %profile_id,
                     source_id = %source.source_id,
@@ -131,10 +136,18 @@ pub(super) fn merge_tools_surface(
                 continue;
             }
 
-            *per_source_tool_counts
-                .entry(source.source_id.clone())
-                .or_default() += 1;
+            if enabled {
+                let mut schema = serde_json::Value::Object(original_input_schema.as_ref().clone());
+                profile
+                    .transforms
+                    .apply_schema_transforms(&original_name, &mut schema);
+                if let serde_json::Value::Object(obj) = schema {
+                    tool.input_schema = Arc::new(obj);
+                }
+            }
             records.push(ToolRecord {
+                enabled,
+                original_description,
                 original_input_schema,
                 kind: source.kind,
                 source_id: source.source_id.clone(),
@@ -144,10 +157,29 @@ pub(super) fn merge_tools_surface(
         }
     }
 
-    // Count tool name occurrences to detect collisions (names are post-transform and allowlist-filtered).
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    records
+}
+
+pub(super) fn merge_tools_surface(
+    profile_id: &str,
+    profile: &crate::store::Profile,
+    sources: Vec<ToolSourceTools>,
+    view: ToolView,
+) -> ToolSurfaceMerge {
+    let records = tool_candidates(profile_id, profile, sources, view);
+    let mut counts = HashMap::<String, usize>::new();
+    let mut preview_counts = HashMap::<String, usize>::new();
+    let mut per_source_tool_counts = HashMap::<String, usize>::new();
     for r in &records {
-        *counts.entry(r.tool.name.to_string()).or_default() += 1;
+        if view == ToolView::Editor {
+            *preview_counts.entry(r.tool.name.to_string()).or_default() += 1;
+        }
+        if r.enabled {
+            *per_source_tool_counts
+                .entry(r.source_id.clone())
+                .or_default() += 1;
+            *counts.entry(r.tool.name.to_string()).or_default() += 1;
+        }
     }
     let ambiguous_names: HashSet<String> = counts
         .iter()
@@ -159,15 +191,24 @@ pub(super) fn merge_tools_surface(
     let mut routes: HashMap<String, ToolRoute> = HashMap::new();
     let mut merged: Vec<rmcp::model::Tool> = Vec::with_capacity(records.len());
 
+    let mut all_tools = Vec::new();
     for mut r in records {
         let base_name = r.tool.name.to_string();
-        let is_collision = counts.get(&base_name).copied().unwrap_or(0) > 1;
+        // Only disabled rows use hypothetical names from the full catalog.
+        let names = if r.enabled { &counts } else { &preview_counts };
+        let is_collision = names.get(&base_name).copied().unwrap_or(0) > 1;
         let final_name = if is_collision {
             format!("{}:{}", r.source_id, base_name)
         } else {
             base_name.clone()
         };
 
+        if view == ToolView::Editor {
+            all_tools.push(r.as_probe_tool(&final_name));
+        }
+        if !r.enabled {
+            continue;
+        }
         r.tool.name = Cow::Owned(final_name.clone());
         // This value is Gateway-owned. It is deliberately written after reading the
         // upstream definition so an upstream cannot spoof another source's stable ref.
@@ -190,124 +231,12 @@ pub(super) fn merge_tools_surface(
     }
 
     ToolSurfaceMerge {
+        all_tools,
         tools: merged,
         routes,
         ambiguous_names,
         per_source_tool_counts,
     }
-}
-
-pub(super) fn merge_tools_for_probe(
-    profile_id: &str,
-    profile: &crate::store::Profile,
-    sources: Vec<ToolSourceTools>,
-) -> Vec<ProbeTool> {
-    #[derive(Debug, Clone)]
-    struct ToolRecord {
-        source_id: String,
-        original_name: String,
-        tool: rmcp::model::Tool,
-        original_params: Vec<String>,
-        enabled: bool,
-        original_description: Option<String>,
-    }
-
-    let mut records: Vec<ToolRecord> = Vec::new();
-
-    for source in sources {
-        let mut seen: HashSet<String> = HashSet::new();
-        for mut tool in source.tools {
-            let original_name = tool.name.to_string();
-            let original_description = tool.description.clone().map(Cow::into_owned);
-
-            let original_params: Vec<String> = tool
-                .input_schema
-                .get("properties")
-                .and_then(serde_json::Value::as_object)
-                .map_or_default(|o| o.keys().cloned().collect());
-
-            // Schema transforms (param renames + default surface).
-            let mut schema = serde_json::Value::Object(tool.input_schema.as_ref().clone());
-            profile
-                .transforms
-                .apply_schema_transforms(&original_name, &mut schema);
-            if let serde_json::Value::Object(obj) = schema {
-                tool.input_schema = Arc::new(obj);
-            }
-
-            // Tool name transforms.
-            tool.name = Cow::Owned(
-                profile
-                    .transforms
-                    .exposed_tool_name(&original_name)
-                    .into_owned(),
-            );
-            let base_name = tool.name.to_string();
-
-            // Tool description overrides.
-            if let Some(desc) = profile
-                .transforms
-                .tool_overrides
-                .get(&original_name)
-                .and_then(|o| o.description.as_ref())
-            {
-                tool.description = Some(Cow::Owned(desc.clone()));
-            }
-
-            // Keep duplicates (post-transform) stable for UI; drop exact dupes per source.
-            if !seen.insert(base_name.clone()) {
-                tracing::warn!(
-                    profile_id = %profile_id,
-                    source_id = %source.source_id,
-                    tool = %base_name,
-                    "duplicate tool name after transforms; dropping"
-                );
-                continue;
-            }
-
-            let enabled = tool_is_enabled(profile, &source.source_id, &original_name);
-
-            records.push(ToolRecord {
-                source_id: source.source_id.clone(),
-                original_name,
-                tool,
-                original_params,
-                enabled,
-                original_description,
-            });
-        }
-    }
-
-    // Count occurrences to detect collisions (names are post-transform, before prefixing).
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for r in &records {
-        *counts.entry(r.tool.name.to_string()).or_default() += 1;
-    }
-
-    let mut out: Vec<ProbeTool> = Vec::with_capacity(records.len());
-    for mut r in records {
-        let base_name = r.tool.name.to_string();
-        let is_collision = counts.get(&base_name).copied().unwrap_or(0) > 1;
-        let final_name = if is_collision {
-            format!("{}:{}", r.source_id, base_name)
-        } else {
-            base_name.clone()
-        };
-        r.tool.name = Cow::Owned(final_name.clone());
-
-        out.push(ProbeTool {
-            source_id: r.source_id,
-            name: final_name,
-            base_name,
-            original_name: r.original_name,
-            enabled: r.enabled,
-            original_description: r.original_description,
-            description: r.tool.description.clone().map(std::borrow::Cow::into_owned),
-            original_params: r.original_params,
-        });
-    }
-
-    out
 }
 
 pub(super) async fn build_tools_surface(
@@ -351,7 +280,7 @@ pub(super) async fn build_tools_surface(
             }),
     );
 
-    let merged = merge_tools_surface(profile_id, profile, sources);
+    let merged = merge_tools_surface(profile_id, profile, sources, ToolView::Active);
     Ok(CachedToolsSurface {
         tools: Arc::new(merged.tools),
         routes: Arc::new(merged.routes),
@@ -721,11 +650,32 @@ async fn publish_contract_event(state: &McpState, change: Option<ContractChange>
 
 #[derive(Debug, Clone)]
 struct ToolRecord {
+    enabled: bool,
+    original_description: Option<String>,
     kind: ToolRouteKind,
     source_id: String,
     original_name: String,
     original_input_schema: Arc<rmcp::model::JsonObject>,
     tool: rmcp::model::Tool,
+}
+
+impl ToolRecord {
+    fn as_probe_tool(&self, name: &str) -> ProbeTool {
+        ProbeTool {
+            source_id: self.source_id.clone(),
+            name: name.to_owned(),
+            base_name: self.tool.name.to_string(),
+            original_name: self.original_name.clone(),
+            enabled: self.enabled,
+            original_description: self.original_description.clone(),
+            description: self.tool.description.as_deref().map(str::to_owned),
+            original_params: self
+                .original_input_schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .map_or_default(|o| o.keys().cloned().collect()),
+        }
+    }
 }
 
 fn routing_annotations_valid(
