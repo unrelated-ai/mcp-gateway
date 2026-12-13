@@ -43,9 +43,9 @@ rpassword = "7.5.5"
 rsa = "0.10.0"
 rusty_paseto = { version = "0.10.1", default-features = false, features = ["batteries_included", "v4_local"] }
 schemars = "1.2.3"
-serde = "1.0.229"
+serde = "1.0.230"
 serde-saphyr = "2.2.0"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false }
 # RMCP exposes these stream types in its public transport API.

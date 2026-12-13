@@ -105,6 +105,7 @@ fn tool_surface_adds_trusted_stable_refs_and_preserves_other_metadata() {
                 tools: vec![local],
             },
         ],
+        super::surface::ToolView::Active,
     );
 
     assert_eq!(merged.tools.len(), 2);
@@ -1448,8 +1449,7 @@ sharedSources:
     Ok(())
 }
 
-#[tokio::test]
-async fn tools_surface_prefixes_on_collision_across_shared_sources() -> anyhow::Result<()> {
+async fn collision_fixture() -> anyhow::Result<(McpState, crate::store::Profile, TokenPayloadV1)> {
     let cfg: GatewayConfig = serde_saphyr::from_str(
         r"
 tenants: {}
@@ -1531,6 +1531,127 @@ sharedSources:
         proxy_key: None,
     };
 
+    Ok((state, profile, payload))
+}
+
+#[tokio::test]
+async fn editor_and_tools_list_use_the_same_active_names() -> anyhow::Result<()> {
+    let (state, mut profile, payload) = collision_fixture().await?;
+    profile.transforms.tool_overrides.insert(
+        "ping".into(),
+        unrelated_tool_transforms::ToolOverride {
+            rename: Some("status".into()),
+            description: Some("Check status".into()),
+            ..Default::default()
+        },
+    );
+    for (allow, expected) in [
+        (vec!["__none__:__none__"], vec![]),
+        (vec!["s1:ping"], vec!["status"]),
+        (vec!["s2:ping"], vec!["status"]),
+        (vec!["s1:status"], vec![]),
+        (vec!["s1:ping", "s2:ping"], vec!["s1:status", "s2:status"]),
+        (vec![], vec!["s1:status", "s2:status"]),
+    ] {
+        profile.enabled_tools = allow.into_iter().map(str::to_owned).collect();
+        let probe = probe_profile_surface(&state, &profile)
+            .await
+            .expect("probe");
+        assert_eq!(probe.all_tools.len(), 2);
+        let active: Vec<_> = probe.all_tools.iter().filter(|t| t.enabled).collect();
+        assert_eq!(
+            active.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            probe
+                .tools
+                .iter()
+                .map(|t| t.name.as_ref())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let response = aggregate_list_tools(
+            &state,
+            &profile.id,
+            &profile,
+            &payload,
+            "test",
+            RequestId::Number(1),
+            0,
+        )
+        .await
+        .expect("list");
+        let body = axum::body::to_bytes(response.into_body(), 16384).await?;
+        let event = std::str::from_utf8(&body)?
+            .lines()
+            .find_map(|s| s.strip_prefix("data:"))
+            .expect("MCP event");
+        let response: serde_json::Value = serde_json::from_str(event)?;
+        let listed = response["result"]["tools"].as_array().expect("tools");
+        assert_eq!(listed.len(), active.len());
+        for (entry, row) in listed.iter().zip(active) {
+            assert_eq!(entry["name"], row.name);
+            assert_eq!(entry["description"], "Check status");
+            assert_eq!(
+                entry["_meta"][surface::UNRELATED_TOOL_REF_META_KEY],
+                format!("{}:ping", row.source_id)
+            );
+        }
+        let merged = surface::build_tools_surface(&state, &profile.id, &profile, &payload, 0)
+            .await
+            .expect("routes");
+        for row in &probe.all_tools {
+            assert_eq!(
+                merged
+                    .routes
+                    .contains_key(&format!("{}:status", row.source_id)),
+                row.enabled
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn disabled_candidates_do_not_shadow_enabled_renames_or_restore_invalid_tools()
+-> anyhow::Result<()> {
+    use surface::{ToolSourceTools, ToolView, merge_tools_surface};
+    let (_, mut profile, _) = collision_fixture().await?;
+    profile.mcp.modern_protocol = true;
+    profile.transforms.tool_overrides.insert(
+        "old".into(),
+        unrelated_tool_transforms::ToolOverride {
+            rename: Some("ping".into()),
+            ..Default::default()
+        },
+    );
+    profile.enabled_tools = vec!["s1:ping".into(), "s1:other".into()];
+    let tools = serde_json::from_value(serde_json::json!([
+        {"name":"old","inputSchema":{"type":"object"}},
+        {"name":"ping","inputSchema":{"type":"object"}},
+        {"name":"other","inputSchema":{"type":"object","properties":{"field":{"type":"string","x-mcp-header":false}}}}
+    ]))?;
+    let source = ToolSourceTools {
+        kind: ToolRouteKind::TenantLocal,
+        source_id: "s1".into(),
+        tools,
+    };
+    let editor = merge_tools_surface("p", &profile, vec![source.clone()], ToolView::Editor);
+    let active = merge_tools_surface("p", &profile, vec![source], ToolView::Active);
+    assert_eq!(editor.tools, active.tools);
+    assert_eq!(editor.all_tools.len(), 2);
+    assert!(!editor.all_tools[0].enabled);
+    assert!(editor.all_tools[1].enabled);
+    assert_eq!(editor.all_tools[1].name, "ping");
+    assert_eq!(active.routes["ping"].original_name, "ping");
+    assert!(!active.routes.contains_key("other"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tools_surface_prefixes_on_collision_across_shared_sources() -> anyhow::Result<()> {
+    let (state, profile, payload) = collision_fixture().await?;
     let surface = super::surface::build_tools_surface(&state, &profile.id, &profile, &payload, 0)
         .await
         .expect("build tools surface");
@@ -1639,47 +1760,30 @@ sharedSources:
     Ok(())
 }
 
+struct Capture(tokio::sync::mpsc::UnboundedSender<crate::audit::AuditEvent>);
+
+#[async_trait]
+impl crate::audit::AuditSink for Capture {
+    async fn record(&self, event: crate::audit::AuditEvent) {
+        let _ = self.0.send(event);
+    }
+    async fn tenant_default_level(&self, _: &str) -> crate::audit::AuditLevel {
+        crate::audit::AuditLevel::Metadata
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-#[tokio::test]
-async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() {
-    let seen_timeout_ms = Arc::new(Mutex::new(None::<u64>));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let app = Router::new().route(
-        "/mcp",
-        post({
-            let seen_timeout_ms = seen_timeout_ms.clone();
-            let calls = calls.clone();
-            move |axum::Json(v): axum::Json<serde_json::Value>| async move {
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                let timeout_ms = v
-                    .get("params")
-                    .and_then(|p| p.get("_meta"))
-                    .and_then(|m| m.get("unrelated"))
-                    .and_then(|m| m.get("timeoutMs"))
-                    .and_then(serde_json::Value::as_u64);
-                *seen_timeout_ms.lock().expect("lock") = timeout_ms;
-
-                // Fail the first attempt to force a retry.
-                if n == 0 {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "try again").into_response();
-                }
-
-                let id = v.get("id").cloned().unwrap_or_else(|| serde_json::json!(1));
-                let resp = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": "ok" }],
-                        "isError": false
-                    }
-                });
-                axum::Json(resp).into_response()
-            }
-        }),
-    );
+async fn audited_call(
+    app: Router,
+) -> (
+    axum::response::Response,
+    tokio::sync::mpsc::UnboundedReceiver<crate::audit::AuditEvent>,
+    tokio::task::JoinHandle<()>,
+) {
     let (base, handle) = start_server(app).await;
     let url = format!("{base}/mcp");
 
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let store = Arc::new(TestStore {
         profiles: HashMap::new(),
         upstreams: HashMap::from([(
@@ -1703,7 +1807,7 @@ async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() 
         http: crate::outbound_safety::UpstreamHttpClients::new().unwrap(),
         oauth: None,
         shutdown: CancellationToken::new(),
-        audit: Arc::new(crate::audit::NoopAuditSink),
+        audit: Arc::new(Capture(tx)),
         catalog: Arc::new(SharedCatalog::default()),
         tenant_catalog: Arc::new(TenantCatalog::new()),
         contracts: Arc::new(ContractTracker::new()),
@@ -1802,8 +1906,54 @@ async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() 
         0,
     )
     .await
-    .expect("tool call ok");
+    .unwrap_or_else(|response| response);
 
+    (resp, rx, handle)
+}
+
+#[tokio::test]
+async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() {
+    let seen_timeout_ms = Arc::new(Mutex::new(None::<u64>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/mcp",
+        post({
+            let seen_timeout_ms = seen_timeout_ms.clone();
+            let calls = calls.clone();
+            move |axum::Json(v): axum::Json<serde_json::Value>| async move {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                let timeout_ms = v
+                    .get("params")
+                    .and_then(|p| p.get("_meta"))
+                    .and_then(|m| m.get("unrelated"))
+                    .and_then(|m| m.get("timeoutMs"))
+                    .and_then(serde_json::Value::as_u64);
+                *seen_timeout_ms.lock().expect("lock") = timeout_ms;
+
+                // Fail the first attempt to force a retry.
+                if n == 0 {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "try again").into_response();
+                }
+
+                let id = v.get("id").cloned().unwrap_or_else(|| serde_json::json!(1));
+                let resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": "ok" }],
+                        "isError": false
+                    }
+                });
+                axum::Json(resp).into_response()
+            }
+        }),
+    );
+    let (resp, mut events, handle) = audited_call(app).await;
+    let event = events.try_recv().expect("retry outcome");
+    assert!(event.ok);
+    assert_eq!(event.meta["attempts"], 2);
+    assert_eq!(event.meta["outcome"], "success");
+    assert!(events.try_recv().is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2, "should retry once");
     let timeout_ms = seen_timeout_ms.lock().expect("lock").expect("timeout meta");
     assert!(timeout_ms > 0);
@@ -1815,6 +1965,8 @@ async fn tool_call_propagates_timeout_budget_meta_and_retries_when_configured() 
 
     handle.abort();
 }
+
+mod call_outcomes;
 
 mod request_context;
 

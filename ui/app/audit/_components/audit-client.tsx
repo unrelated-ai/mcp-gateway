@@ -243,7 +243,7 @@ export function AuditClient({ initialProfileId }: { initialProfileId?: string })
               >
                 <option value="all">All outcomes</option>
                 <option value="ok">OK only</option>
-                <option value="error">Errors only</option>
+                <option value="error">Errors and unconfirmed calls</option>
               </Select>
             )}
             <Button
@@ -299,6 +299,28 @@ export function AuditClient({ initialProfileId }: { initialProfileId?: string })
       </PageContent>
     </AppShell>
   );
+}
+
+function OutcomeBadge({ event }: { event: AuditEventRow }) {
+  if (event.ok) return <Badge tone="ok">OK</Badge>;
+  if (event.action === "mcp.tools_call") {
+    switch (event.errorKind) {
+      case "tool_call_accepted":
+        return <Badge tone="info">Accepted</Badge>;
+      case "tool_call_incomplete":
+        return <Badge tone="warn">Incomplete</Badge>;
+      case "tool_call_timeout":
+        return <Badge tone="warn">Timed out</Badge>;
+      case "tool_stream_interrupted":
+      case "tool_stream_limit":
+        return <Badge tone="warn">Stream interrupted</Badge>;
+      case "tool_error":
+        return <Badge tone="danger">Tool error</Badge>;
+      case "rpc_error":
+        return <Badge tone="danger">RPC error</Badge>;
+    }
+  }
+  return <Badge tone="danger">Error</Badge>;
 }
 
 function EventsTable({
@@ -384,7 +406,7 @@ function EventsTable({
                   <TD className="text-muted">{profileLabel}</TD>
                   <TD className="font-mono text-muted">{tool}</TD>
                   <TD>
-                    <Badge tone={e.ok ? "ok" : "danger"}>{e.ok ? "OK" : "Error"}</Badge>
+                    <OutcomeBadge event={e} />
                   </TD>
                   <TD className="text-muted">{e.durationMs != null ? `${e.durationMs}ms` : "—"}</TD>
                 </TR>
@@ -421,6 +443,13 @@ function EventDetailsDrawer({
   }, [profiles]);
 
   if (!event) return null;
+  const firstResponse =
+    event.action === "mcp.tools_call" &&
+    event.meta &&
+    typeof event.meta === "object" &&
+    "firstResponseMs" in event.meta
+      ? asNumber(event.meta.firstResponseMs)
+      : null;
 
   const ts = new Date(event.tsUnixSecs * 1000).toLocaleString();
   const profileLabel = event.profileId
@@ -438,11 +467,12 @@ function EventDetailsDrawer({
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Info label="Time" value={ts} />
+          <Info label="Outcome" value={<OutcomeBadge event={event} />} />
+          {firstResponse != null && <Info label="First response" value={`${firstResponse}ms`} />}
           <Info
-            label="Outcome"
-            value={<Badge tone={event.ok ? "ok" : "danger"}>{event.ok ? "OK" : "Error"}</Badge>}
+            label={firstResponse != null ? "Completion" : "Duration"}
+            value={event.durationMs != null ? `${event.durationMs}ms` : "—"}
           />
-          <Info label="Duration" value={event.durationMs != null ? `${event.durationMs}ms` : "—"} />
           <Info label="Profile" value={profileLabel} />
           <Info label="Tool" value={event.toolRef ?? "—"} mono />
           <Info label="API key id" value={event.apiKeyId ?? "—"} mono />
@@ -547,7 +577,7 @@ function AnalyticsView({
               <TH>Tool</TH>
               <TH className="text-right">Total</TH>
               <TH className="text-right">OK</TH>
-              <TH className="text-right">Err</TH>
+              <TH className="text-right">Not OK</TH>
               <TH className="text-right">p99</TH>
             </tr>
           </THead>
@@ -584,7 +614,7 @@ function AnalyticsView({
               <TH>API key id</TH>
               <TH className="text-right">Total</TH>
               <TH className="text-right">OK</TH>
-              <TH className="text-right">Err</TH>
+              <TH className="text-right">Not OK</TH>
               <TH className="text-right">p99</TH>
             </tr>
           </THead>

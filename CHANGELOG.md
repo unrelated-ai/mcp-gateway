@@ -1,5 +1,13 @@
 # Changelog
 
+## Gateway, Adapter, and Web UI 1.2.0
+
+- Gateway and Adapter now share the same contract hashing code. Existing tool, resource, and prompt fingerprints stay compatible.
+- Updated Rust dependencies to address three serde_json advisories and replaced withdrawn package versions. Updated BusyBox packages in the UI runtime and minimatch in the UI development tools.
+- The profile editor now refreshes exposed names after tool changes. Enabling all visible rows in an explicit allowlist keeps it scoped to selected tools.
+- Tool-call audit records now distinguish successful results, tool and RPC errors, accepted requests, and incomplete streams. Only confirmed success sets `ok`. The existing `err` count includes unconfirmed calls.
+- For dispatched calls, `durationMs` measures time to a matching final result or RPC error. Calls without a final result have no completion latency. Metadata and Payload levels include the outcome, attempt count, transport and, when available, `firstResponseMs` (stream opening or buffered response, including retries).
+
 ## Gateway, Adapter, and Web UI 1.1.1
 
 - Updated the Rust URL parser and Kubernetes client to address security advisories. Gateway session tokens remain compatible with 1.1.0. The Gateway now enables only the PASETO local-token support it uses, removing the affected Ed25519 dependency.

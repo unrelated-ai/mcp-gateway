@@ -13,7 +13,8 @@ use rmcp::{
 };
 use std::borrow::Cow;
 use std::time::Instant;
-use tokio_util::sync::CancellationToken;
+mod outcome;
+use outcome::{CallAudit, Outcome};
 use uuid::Uuid;
 
 pub(super) async fn route_and_proxy_tools_call(
@@ -51,21 +52,39 @@ pub(super) async fn route_and_proxy_tools_call(
     let timeout_secs = tool_call_timeout_secs_for(profile, &tool_ref);
     let timeout = std::time::Duration::from_secs(timeout_secs);
 
-    if let Some(resp) = tools_call_try_local_or_reject(
-        ctx,
-        ToolsCallLocalInputs {
-            tool_ref: &tool_ref,
-            tool_name: &tool_name,
-            req_id: &req_id,
-            route: &route,
-            args: &args,
-            timeout,
-            timeout_secs,
-        },
-    )
-    .await?
-    {
-        return Ok(resp);
+    let mut audit = CallAudit::new(ctx.audit_ctx, started, &req_id, &tool_ref, &tool_name);
+    if route.kind != ToolRouteKind::Upstream {
+        audit.local_attempt();
+        let local =
+            execute_local_tool_call(state, profile, &route, serde_json::Value::Object(args));
+        let result = match tokio::time::timeout(timeout, local).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                audit.finish(Outcome::LocalError).await;
+                return Err(super::jsonrpc_error_response(
+                    req_id,
+                    ErrorCode::INTERNAL_ERROR,
+                    error.to_string(),
+                ));
+            }
+            Err(_) => {
+                audit.finish(Outcome::Timeout).await;
+                return Err(super::jsonrpc_error_response(
+                    req_id,
+                    ErrorCode::INTERNAL_ERROR,
+                    format!("tool call timed out after {timeout_secs}s"),
+                ));
+            }
+        };
+        audit.response("local");
+        audit.finish(Outcome::from_result(&result)).await;
+        return Ok(super::sse_single_message(
+            rmcp::model::ServerJsonRpcMessage::Response(rmcp::model::JsonRpcResponse {
+                jsonrpc: JsonRpcVersion2_0,
+                id: req_id,
+                result: rmcp::model::ServerResult::CallToolResult(result),
+            }),
+        ));
     }
 
     // Rewrite name before proxying.
@@ -74,42 +93,23 @@ pub(super) async fn route_and_proxy_tools_call(
         call.arguments = Some(args);
     }
 
-    let result = proxy_upstream_tool_call_with_retry(UpstreamToolCall {
-        state,
-        profile_id,
-        profile,
-        limits: request.limits,
-        payload,
-        route: &route,
-        req_id: &req_id,
-        message: message.clone(),
-        timeout,
-        timeout_secs,
-        hop,
-    })
-    .await;
-
-    record_tools_call_audit(
-        ctx.audit_ctx,
-        ToolsCallAuditEvent {
-            tool_ref: Some(&tool_ref),
-            tool_name_at_time: Some(&tool_name),
-            ok: result.is_ok(),
-            elapsed: started.elapsed(),
-            error: if result.is_ok() {
-                None
-            } else {
-                Some(AuditError::new(
-                    "upstream_tool_call_failed",
-                    "upstream tool call failed",
-                ))
-            },
-            meta: serde_json::json!({}),
+    proxy_upstream_tool_call_with_retry(
+        UpstreamToolCall {
+            state,
+            profile_id,
+            profile,
+            limits: request.limits,
+            payload,
+            route: &route,
+            req_id: &req_id,
+            message: message.clone(),
+            timeout,
+            timeout_secs,
+            hop,
         },
+        audit,
     )
-    .await;
-
-    result
+    .await
 }
 
 #[derive(Clone, Copy)]
@@ -314,68 +314,6 @@ async fn tools_call_validate_args_or_reject(
     Ok(())
 }
 
-struct ToolsCallLocalInputs<'a> {
-    tool_ref: &'a str,
-    tool_name: &'a str,
-    req_id: &'a RequestId,
-    route: &'a ToolRoute,
-    args: &'a serde_json::Map<String, serde_json::Value>,
-    timeout: std::time::Duration,
-    timeout_secs: u64,
-}
-
-async fn tools_call_try_local_or_reject(
-    ctx: ToolsCallCtx<'_>,
-    input: ToolsCallLocalInputs<'_>,
-) -> Result<Option<Response>, Response> {
-    match execute_local_tool_call(
-        ctx.audit_ctx.state,
-        ctx.audit_ctx.profile,
-        input.route,
-        input.args,
-        input.req_id.clone(),
-        input.timeout,
-        input.timeout_secs,
-    )
-    .await
-    {
-        Ok(Some(resp)) => {
-            record_tools_call_audit(
-                ctx.audit_ctx,
-                ToolsCallAuditEvent {
-                    tool_ref: Some(input.tool_ref),
-                    tool_name_at_time: Some(input.tool_name),
-                    ok: true,
-                    elapsed: ctx.started.elapsed(),
-                    error: None,
-                    meta: serde_json::json!({}),
-                },
-            )
-            .await;
-            Ok(Some(resp))
-        }
-        Ok(None) => Ok(None),
-        Err(resp) => {
-            record_tools_call_audit(
-                ctx.audit_ctx,
-                ToolsCallAuditEvent {
-                    tool_ref: Some(input.tool_ref),
-                    tool_name_at_time: Some(input.tool_name),
-                    ok: false,
-                    elapsed: ctx.started.elapsed(),
-                    error: Some(AuditError::new(
-                        "local_tool_call_failed",
-                        "local tool call failed",
-                    )),
-                    meta: serde_json::json!({}),
-                },
-            )
-            .await;
-            Err(resp)
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct ToolsCallAuditCtx<'a> {
     state: &'a McpState,
@@ -393,29 +331,27 @@ struct ToolsCallAuditEvent<'a> {
     meta: serde_json::Value,
 }
 
+impl ToolsCallAuditCtx<'_> {
+    fn actor(self) -> AuditActor {
+        AuditActor {
+            profile_id: Uuid::parse_str(self.profile_id).ok(),
+            api_key_id: self
+                .payload
+                .auth
+                .as_ref()
+                .and_then(|a| Uuid::parse_str(&a.api_key_id).ok()),
+            oidc_issuer: self.payload.oidc.as_ref().map(|o| o.issuer.clone()),
+            oidc_subject: self.payload.oidc.as_ref().map(|o| o.subject.clone()),
+        }
+    }
+}
+
 async fn record_tools_call_audit(ctx: ToolsCallAuditCtx<'_>, ev: ToolsCallAuditEvent<'_>) {
-    // Per-tenant gating is enforced inside the sink (DB-backed, cached).
-    let tenant_id = ctx.profile.tenant_id.clone();
-    let profile_uuid = Uuid::parse_str(ctx.profile_id).ok();
-
-    let api_key_id = ctx
-        .payload
-        .auth
-        .as_ref()
-        .and_then(|a| Uuid::parse_str(&a.api_key_id).ok());
-    let oidc_issuer = ctx.payload.oidc.as_ref().map(|o| o.issuer.clone());
-    let oidc_subject = ctx.payload.oidc.as_ref().map(|o| o.subject.clone());
-
     ctx.state
         .audit
         .record(crate::audit::mcp_tools_call_event(McpToolsCallAuditEvent {
-            tenant_id,
-            actor: AuditActor {
-                profile_id: profile_uuid,
-                api_key_id,
-                oidc_issuer,
-                oidc_subject,
-            },
+            tenant_id: ctx.profile.tenant_id.clone(),
+            actor: ctx.actor(),
             tool_ref: ev.tool_ref.map(str::to_string),
             tool_name_at_time: ev.tool_name_at_time.map(str::to_string),
             ok: ev.ok,
@@ -493,76 +429,29 @@ async fn execute_local_tool_call(
     state: &McpState,
     profile: &crate::store::Profile,
     route: &ToolRoute,
-    args: &serde_json::Map<String, serde_json::Value>,
-    req_id: RequestId,
-    timeout: std::time::Duration,
-    timeout_secs: u64,
-) -> Result<Option<Response>, Response> {
-    if route.kind == ToolRouteKind::SharedLocal {
-        let fut = state.catalog.call_tool(
-            &route.source_id,
-            &route.original_name,
-            serde_json::Value::Object(args.clone()),
-        );
-        let result = match tokio::time::timeout(timeout, fut).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => {
-                return Err(super::jsonrpc_error_response(
-                    req_id,
-                    ErrorCode::INTERNAL_ERROR,
-                    e.to_string(),
-                ));
-            }
-            Err(_) => {
-                return Err(super::jsonrpc_error_response(
-                    req_id,
-                    ErrorCode::INTERNAL_ERROR,
-                    format!("tool call timed out after {timeout_secs}s"),
-                ));
-            }
-        };
-        let msg = rmcp::model::ServerJsonRpcMessage::Response(rmcp::model::JsonRpcResponse {
-            jsonrpc: JsonRpcVersion2_0,
-            id: req_id,
-            result: rmcp::model::ServerResult::CallToolResult(result),
-        });
-        return Ok(Some(super::sse_single_message(msg)));
+    args: serde_json::Value,
+) -> anyhow::Result<rmcp::model::CallToolResult> {
+    match route.kind {
+        ToolRouteKind::SharedLocal => {
+            state
+                .catalog
+                .call_tool(&route.source_id, &route.original_name, args)
+                .await
+        }
+        ToolRouteKind::TenantLocal => {
+            state
+                .tenant_catalog
+                .call_tool(
+                    state.store.as_ref(),
+                    &profile.tenant_id,
+                    &route.source_id,
+                    &route.original_name,
+                    args,
+                )
+                .await
+        }
+        ToolRouteKind::Upstream => anyhow::bail!("expected a local tool route"),
     }
-
-    if route.kind == ToolRouteKind::TenantLocal {
-        let fut = Box::pin(state.tenant_catalog.call_tool(
-            state.store.as_ref(),
-            &profile.tenant_id,
-            &route.source_id,
-            &route.original_name,
-            serde_json::Value::Object(args.clone()),
-        ));
-        let result = match tokio::time::timeout(timeout, fut).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => {
-                return Err(super::jsonrpc_error_response(
-                    req_id,
-                    ErrorCode::INTERNAL_ERROR,
-                    e.to_string(),
-                ));
-            }
-            Err(_) => {
-                return Err(super::jsonrpc_error_response(
-                    req_id,
-                    ErrorCode::INTERNAL_ERROR,
-                    format!("tool call timed out after {timeout_secs}s"),
-                ));
-            }
-        };
-        let msg = rmcp::model::ServerJsonRpcMessage::Response(rmcp::model::JsonRpcResponse {
-            jsonrpc: JsonRpcVersion2_0,
-            id: req_id,
-            result: rmcp::model::ServerResult::CallToolResult(result),
-        });
-        return Ok(Some(super::sse_single_message(msg)));
-    }
-
-    Ok(None)
 }
 
 fn inject_timeout_budget_meta(msg: &mut ClientJsonRpcMessage, remaining: std::time::Duration) {
@@ -576,14 +465,12 @@ fn inject_timeout_budget_meta(msg: &mut ClientJsonRpcMessage, remaining: std::ti
     }
 }
 
-#[derive(Clone)]
 struct ToolCallSseLimitCtx {
     tenant_id: String,
     profile_id: String,
     upstream_id: String,
     limits: crate::transport_limits::EffectiveTransportLimits,
     audit: std::sync::Arc<dyn crate::audit::AuditSink>,
-    stop: CancellationToken,
 }
 
 fn truncate_string_to_bytes(mut s: String, max_bytes: usize) -> (String, bool) {
@@ -620,7 +507,6 @@ async fn enforce_tool_call_sse_limits_or_close(ctx: &ToolCallSseLimitCtx, data: 
             },
         )
         .await;
-        ctx.stop.cancel();
         return false;
     }
 
@@ -647,7 +533,6 @@ async fn enforce_tool_call_sse_limits_or_close(ctx: &ToolCallSseLimitCtx, data: 
             },
         )
         .await;
-        ctx.stop.cancel();
         return false;
     }
 
@@ -656,47 +541,56 @@ async fn enforce_tool_call_sse_limits_or_close(ctx: &ToolCallSseLimitCtx, data: 
 
 fn sse_from_upstream_stream_with_timeout_and_limits<S>(
     stream: S,
-    timeout: std::time::Duration,
+    deadline: Instant,
     limit_ctx: ToolCallSseLimitCtx,
+    mut audit: CallAudit,
 ) -> Response
 where
     S: Stream<Item = Result<sse_stream::Sse, sse_stream::Error>> + Send + 'static,
 {
-    let deadline = tokio::time::sleep(timeout);
-    let mapped = stream
-        .take_until(deadline)
-        .take_until(limit_ctx.stop.clone().cancelled_owned())
-        .then(move |evt| {
-            let limit_ctx = limit_ctx.clone();
-            async move {
-                match evt {
-                    Ok(sse) => {
-                        if let Some(data) = sse.data.as_deref()
-                            && !data.trim().is_empty()
-                            && !enforce_tool_call_sse_limits_or_close(&limit_ctx, data).await
-                        {
-                            return None;
-                        }
-
-                        let mut ev = axum::response::sse::Event::default();
-                        if let Some(id) = sse.id {
-                            ev = ev.id(id);
-                        }
-                        if let Some(data) = sse.data {
-                            ev = ev.data(data);
-                        }
-                        Some(Ok::<_, std::convert::Infallible>(ev))
+    let mapped = async_stream::stream! {
+        tokio::pin!(stream);
+        let timeout = tokio::time::sleep_until(deadline.into());
+        tokio::pin!(timeout);
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = &mut timeout => {
+                    audit.finish(Outcome::Timeout).await;
+                    break;
+                }
+                next = stream.next() => next,
+            };
+            let Some(event) = next else {
+                audit.finish(Outcome::Incomplete).await;
+                break;
+            };
+            let mut out = axum::response::sse::Event::default();
+            match event {
+                Ok(sse) => {
+                    if let Some(id) = sse.id {
+                        out = out.id(id);
                     }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "upstream sse error");
-                        Some(Ok::<_, std::convert::Infallible>(
-                            axum::response::sse::Event::default().comment("upstream error"),
-                        ))
+                    if let Some(data) = sse.data {
+                        if !data.trim().is_empty() {
+                            if !enforce_tool_call_sse_limits_or_close(&limit_ctx, &data).await {
+                                audit.finish(Outcome::Limit).await;
+                                break;
+                            }
+                            audit.observe_sse(&data).await;
+                        }
+                        out = out.data(data);
                     }
                 }
+                Err(e) => {
+                    tracing::warn!(error = %e, "upstream sse error");
+                    audit.finish(Outcome::Interrupted).await;
+                    out = out.comment("upstream error");
+                }
             }
-        })
-        .filter_map(futures::future::ready);
+            yield Ok::<_, std::convert::Infallible>(out);
+        }
+    };
 
     let mut resp = axum::response::Sse::new(mapped).into_response();
     resp.headers_mut().insert(
@@ -760,14 +654,21 @@ async fn post_upstream_with_retry(
     endpoint: &crate::endpoint_cache::UpstreamEndpoint,
     headers: &reqwest::header::HeaderMap,
     retry: Option<&RetryPolicy>,
-    max_attempts: u32,
+    audit: &mut CallAudit,
     deadline: std::time::Instant,
 ) -> Result<StreamableHttpPostResponse, Response> {
     let endpoint_url = super::upstream::apply_query_auth(&endpoint.url, endpoint.auth.as_ref());
+    let max_attempts: u32 = if super::modern::is_verified_continuation(&call.message) {
+        1
+    } else {
+        retry.as_ref().map_or(1, |r| r.maximum_attempts.max(1))
+    };
+
     let mut attempt: u32 = 1;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
+            audit.finish(Outcome::Timeout).await;
             return Err(upstream_request_timed_out_error(
                 call.req_id.clone(),
                 call.timeout_secs,
@@ -786,6 +687,7 @@ async fn post_upstream_with_retry(
                 .security
                 .effective_upstream_policy(&call.route.source_id),
         );
+        audit.attempts = attempt;
         let fut = streamable_http::post_value(
             call.state.http.for_class(endpoint.network_class),
             endpoint_url.clone().into(),
@@ -813,6 +715,7 @@ async fn post_upstream_with_retry(
                 let timeout_retryable =
                     retry.is_some_and(|p| !retry_policy_disallows(p, "timeout"));
                 if attempt >= max_attempts || !timeout_retryable {
+                    audit.finish(Outcome::Timeout).await;
                     return Err(super::jsonrpc_error_response(
                         call.req_id.clone(),
                         ErrorCode::INTERNAL_ERROR,
@@ -827,12 +730,14 @@ async fn post_upstream_with_retry(
             if !delay.is_zero() {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
+                    audit.finish(Outcome::Timeout).await;
                     return Err(upstream_request_timed_out_error(
                         call.req_id.clone(),
                         call.timeout_secs,
                     ));
                 }
                 if delay >= remaining {
+                    audit.finish(Outcome::Timeout).await;
                     return Err(upstream_request_timed_out_error(
                         call.req_id.clone(),
                         call.timeout_secs,
@@ -847,23 +752,73 @@ async fn post_upstream_with_retry(
 
 async fn proxy_upstream_tool_call_with_retry(
     call: UpstreamToolCall<'_>,
+    mut audit: CallAudit,
 ) -> Result<Response, Response> {
+    let (resp, deadline) = match send_upstream(&call, &mut audit).await {
+        Ok(reply) => reply,
+        Err(response) => {
+            audit.finish(Outcome::TransportError).await;
+            return Err(response);
+        }
+    };
+    match resp {
+        StreamableHttpPostResponse::Accepted => {
+            audit.response("accepted");
+            audit.finish(Outcome::Accepted).await;
+            Ok(StatusCode::ACCEPTED.into_response())
+        }
+        StreamableHttpPostResponse::Json(msg, ..) => {
+            audit.response("json");
+            audit.observe(&msg).await;
+            audit.finish(Outcome::Incomplete).await;
+            Ok(Json(msg).into_response())
+        }
+        StreamableHttpPostResponse::Sse(stream, ..) => {
+            audit.response("sse");
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                audit.finish(Outcome::Timeout).await;
+                return Err(upstream_request_timed_out_error(
+                    call.req_id.clone(),
+                    call.timeout_secs,
+                ));
+            }
+            let limit_ctx = ToolCallSseLimitCtx {
+                tenant_id: call.profile.tenant_id.clone(),
+                profile_id: call.profile_id.to_string(),
+                upstream_id: call.route.source_id.clone(),
+                limits: call.limits,
+                audit: call.state.audit.clone(),
+            };
+            Ok(sse_from_upstream_stream_with_timeout_and_limits(
+                stream, deadline, limit_ctx, audit,
+            ))
+        }
+        _ => {
+            audit.finish(Outcome::TransportError).await;
+            Err(super::jsonrpc_error_response(
+                call.req_id.clone(),
+                ErrorCode::INTERNAL_ERROR,
+                "unsupported upstream transport response".to_string(),
+            ))
+        }
+    }
+}
+
+async fn send_upstream(
+    call: &UpstreamToolCall<'_>,
+    audit: &mut CallAudit,
+) -> Result<(StreamableHttpPostResponse, Instant), Response> {
     let tool_ref = stable_tool_ref(&call.route.source_id, &call.route.original_name);
     let retry = tool_retry_policy_for(call.profile, &tool_ref);
-    let max_attempts: u32 = if super::modern::is_verified_continuation(&call.message) {
-        1
-    } else {
-        retry.as_ref().map_or(1, |r| r.maximum_attempts.max(1))
-    };
-
-    let binding = find_upstream_binding(&call).ok_or_else(|| {
+    let binding = find_upstream_binding(call).ok_or_else(|| {
         super::jsonrpc_error_response(
             call.req_id.clone(),
             ErrorCode::INTERNAL_ERROR,
             "upstream session not available".to_string(),
         )
     })?;
-    let endpoint = resolve_upstream_endpoint_url(&call, binding).await?;
+    let endpoint = resolve_upstream_endpoint_url(call, binding).await?;
     if call.hop >= super::upstream::MAX_HOPS {
         return Err(super::jsonrpc_error_response(
             call.req_id.clone(),
@@ -879,45 +834,17 @@ async fn proxy_upstream_tool_call_with_retry(
 
     let deadline = std::time::Instant::now() + call.timeout;
     let resp = post_upstream_with_retry(
-        &call,
+        call,
         binding,
         &endpoint,
         &headers,
         retry.as_ref(),
-        max_attempts,
+        audit,
         deadline,
     )
     .await?;
 
-    match resp {
-        StreamableHttpPostResponse::Accepted => Ok(StatusCode::ACCEPTED.into_response()),
-        StreamableHttpPostResponse::Json(msg, ..) => Ok(Json(msg).into_response()),
-        StreamableHttpPostResponse::Sse(stream, ..) => {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(upstream_request_timed_out_error(
-                    call.req_id.clone(),
-                    call.timeout_secs,
-                ));
-            }
-            let limit_ctx = ToolCallSseLimitCtx {
-                tenant_id: call.profile.tenant_id.clone(),
-                profile_id: call.profile_id.to_string(),
-                upstream_id: call.route.source_id.clone(),
-                limits: call.limits,
-                audit: call.state.audit.clone(),
-                stop: CancellationToken::new(),
-            };
-            Ok(sse_from_upstream_stream_with_timeout_and_limits(
-                stream, remaining, limit_ctx,
-            ))
-        }
-        _ => Err(super::jsonrpc_error_response(
-            call.req_id.clone(),
-            ErrorCode::INTERNAL_ERROR,
-            "unsupported upstream transport response".to_string(),
-        )),
-    }
+    Ok((resp, deadline))
 }
 
 fn stable_tool_ref(source_id: &str, original_tool_name: &str) -> String {

@@ -261,6 +261,7 @@ export default function ProfileDetailPage() {
   };
 
   const probeMutation = useMutation({
+    scope: { id: `probe:${profileId}` },
     mutationFn: async () => {
       return await tenantApi.probeProfileSurface(profileId);
     },
@@ -270,6 +271,7 @@ export default function ProfileDetailPage() {
     },
     onError: (e) => {
       const msg = e instanceof Error ? e.message : "Failed to probe surface";
+      setSurfaceByProfileId((prev) => ({ ...prev, [profileId]: undefined }));
       setSurfaceErrorByProfileId((prev) => ({ ...prev, [profileId]: msg }));
     },
   });
@@ -286,7 +288,6 @@ export default function ProfileDetailPage() {
 
       const prevProfile = queryClient.getQueryData<Profile>(qk.profile(profileId));
       const prevProfiles = queryClient.getQueryData<{ profiles: Profile[] }>(qk.profiles());
-      const prevSurface = profileId ? (surfaceByProfileId[profileId] ?? undefined) : undefined;
 
       queryClient.setQueryData(qk.profile(profileId), (old: Profile | undefined) => {
         if (!old) return old;
@@ -301,34 +302,12 @@ export default function ProfileDetailPage() {
         };
       });
 
-      // Optimistically update the probed surface so the UI doesn't flash/flicker.
-      setSurfaceByProfileId((prev) => {
-        const s = prev[profileId];
-        if (!s) return prev;
-
-        const allowAll = nextTools.length === 0;
-        const allowNone = nextTools.length === 1 && nextTools[0] === DISABLE_ALL_TOOLS_SENTINEL;
-        const allowSet = new Set(nextTools);
-
-        const nextAllTools = s.allTools.map((t) => {
-          const ref = `${t.sourceId}:${t.originalName}`;
-          const enabled = allowAll ? true : allowNone ? false : allowSet.has(ref);
-          return { ...t, enabled };
-        });
-
-        const nextEnabledTools = nextAllTools
-          .filter((t) => t.enabled)
-          .map((t) => ({
-            name: t.name,
-            description: t.description ?? t.originalDescription ?? null,
-          }));
-
-        return { ...prev, [profileId]: { ...s, allTools: nextAllTools, tools: nextEnabledTools } };
-      });
-
-      return { prevProfile, prevProfiles, prevSurface };
+      return { prevProfile, prevProfiles };
     },
     onSuccess: async (nextTools) => {
+      // A toggle can change other rows' exposed names. Refresh from the same
+      // server projection used by tools/list instead of guessing from the allowlist.
+      probeMutation.mutate();
       await invalidateProfile(queryClient, profileId);
       await invalidateProfiles(queryClient);
       queryClient.setQueryData(qk.profile(profileId), (old: Profile | undefined) => {
@@ -339,9 +318,6 @@ export default function ProfileDetailPage() {
     onError: (e, _nextTools, ctx) => {
       if (ctx?.prevProfile) queryClient.setQueryData(qk.profile(profileId), ctx.prevProfile);
       if (ctx?.prevProfiles) queryClient.setQueryData(qk.profiles(), ctx.prevProfiles);
-      if (ctx?.prevSurface !== undefined) {
-        setSurfaceByProfileId((prev) => ({ ...prev, [profileId]: ctx.prevSurface }));
-      }
       pushToast({
         variant: "error",
         message: e instanceof Error ? e.message : "Failed to update tools",
@@ -404,12 +380,12 @@ export default function ProfileDetailPage() {
     }
 
     const next = Array.from(currentSet);
-    const nextSet = new Set(next);
-    const isAllEnabled = allRefs.length > 0 && allRefs.every((r) => nextSet.has(r));
     if (next.length === 0) {
       updateEnabledToolsMutation.mutate([DISABLE_ALL_TOOLS_SENTINEL]);
     } else {
-      updateEnabledToolsMutation.mutate(isAllEnabled ? [] : next);
+      // A probe can be partial. Enabling every visible row must not grant
+      // access to absent sources or future tools outside this allowlist.
+      updateEnabledToolsMutation.mutate(next);
     }
   };
 
@@ -522,6 +498,7 @@ export default function ProfileDetailPage() {
             onSaved={async () => {
               await invalidateProfile(queryClient, profileId);
               await invalidateProfiles(queryClient);
+              if (surface) probeMutation.mutate();
             }}
           />
         )}

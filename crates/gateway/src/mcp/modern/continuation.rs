@@ -36,7 +36,7 @@ fn now() -> u64 {
 
 fn hash(value: &Value) -> String {
     hex::encode(sha2::Sha256::digest(
-        crate::contracts::canonicalize_json(value)
+        unrelated_mcp_support::contracts::canonicalize_json(value)
             .to_string()
             .as_bytes(),
     ))

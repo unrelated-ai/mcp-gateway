@@ -1,6 +1,6 @@
 dependencies:
 - name: unrelated-mcp-images
   repository: file://../unrelated-mcp-images
-  version: 1.1.1
-digest: sha256:3442757452909899b30f4ccd19f1394ee223ec0bc5706f14e2a91d3cb98b781f
-generated: "2026-12-01T15:22:42.095027188+04:00"
+  version: 1.2.0
+digest: sha256:3acc1f19078fe570c5867f4519a75ca26ec7d5c8491dd96881045e700459352f
+generated: "2026-12-13T18:48:43.371834326Z"
