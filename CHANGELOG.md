@@ -1,5 +1,9 @@
 # Changelog
 
+## Gateway 1.2.2
+
+- Updated rusty_paseto to 0.10.2 for a security fix.
+
 ## Gateway 1.2.1
 
 - Updated the database migrator to Go 1.27.5 and golang.org/x/net 0.64.0 for security fixes.
