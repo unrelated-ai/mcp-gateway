@@ -5016,7 +5016,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-cli"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5052,7 +5052,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-gateway-admin"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -5135,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-mcp-gateway"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5185,7 +5185,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-mcp-gateway-operator"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "bollard",
