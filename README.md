@@ -88,7 +88,7 @@ curl -fsSL -o mcp-gateway-images.env \
 2. Start the Gateway and Web UI:
 
 ```bash
-GATEWAY_VERSION=1.2.2 UI_VERSION=1.2.0 \
+GATEWAY_VERSION=1.2.2 UI_VERSION=1.2.1 \
   docker compose --env-file mcp-gateway-images.env -f mcp-gateway-compose.yml up -d
 ```
 
