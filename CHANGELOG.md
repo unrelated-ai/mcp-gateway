@@ -1,5 +1,17 @@
 # Changelog
 
+## Web UI 1.2.1
+
+- Updated the Web UI runtime to Node.js 26.15.1 to include upstream security fixes.
+
+## Gateway 1.2.2
+
+- Updated rusty_paseto to 0.10.2 for a security fix.
+
+## Gateway 1.2.1
+
+- Updated the database migrator to Go 1.27.5 and golang.org/x/net 0.64.0 for security fixes.
+
 ## Gateway, Adapter, and Web UI 1.2.0
 
 - Gateway and Adapter now share the same contract hashing code. Existing tool, resource, and prompt fingerprints stay compatible.

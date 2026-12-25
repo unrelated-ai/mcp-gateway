@@ -24,8 +24,8 @@
 # -----------------------------------------------------------------------------
 ARG RUST_VERSION=1.100.0
 ARG RUST_IMAGE=rust:${RUST_VERSION}-slim-trixie
-ARG NODE_IMAGE=node:26.13.1-alpine3.24
-ARG GO_IMAGE=golang:1.27.4-alpine3.24
+ARG NODE_IMAGE=node:26.15.1-alpine3.24
+ARG GO_IMAGE=golang:1.27.5-alpine3.24
 ARG ALPINE_IMAGE=alpine:3.24.4
 
 FROM ${RUST_IMAGE} AS builder
