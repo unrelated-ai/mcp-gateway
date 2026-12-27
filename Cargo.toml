@@ -12,7 +12,7 @@ repository = "https://github.com/unrelated-ai/mcp-gateway"
 [workspace.dependencies]
 http = "1.5.0"
 anyhow = "1.0.104"
-apple-native-keyring-store = "1.0.2"
+apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 async-stream = "0.3.6"
 async-trait = "0.1.92"
 axum = "0.8.9"

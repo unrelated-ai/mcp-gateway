@@ -2,11 +2,11 @@ apiVersion: v2
 name: unrelated-mcp-gateway
 description: MCP Gateway runtime/admin Helm chart.
 type: application
-version: 1.2.3
-appVersion: "1.2.3"
+version: 1.2.4
+appVersion: "1.2.4"
 dependencies:
   - name: unrelated-mcp-postgres
-    version: 1.2.3
+    version: 1.2.4
     repository: file://../unrelated-mcp-postgres
     alias: postgres
     condition: postgres.enabled

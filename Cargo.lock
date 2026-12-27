@@ -136,6 +136,7 @@ checksum = "2b350bfd03649e07aa05c0a81b3e15934374e585c98204a57e20b9d49f49bb9a"
 dependencies = [
  "keyring-core",
  "log",
+ "security-framework",
 ]
 
 [[package]]
@@ -4795,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-cli"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -4833,7 +4834,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-gateway-admin"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -4916,7 +4917,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-mcp-gateway"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4966,7 +4967,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-mcp-gateway-operator"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "bollard",
