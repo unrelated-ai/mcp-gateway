@@ -1,5 +1,9 @@
 # Changelog
 
+## Gateway 1.2.3
+
+- Updated the Linux CLI to use zbus 6.9.0 for a security fix. Existing credentials stay in the native keyring.
+
 ## Web UI 1.2.1
 
 - Updated the Web UI runtime to Node.js 26.15.1 to include upstream security fixes.
