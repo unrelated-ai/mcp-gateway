@@ -1,9 +1,24 @@
+use std::sync::{Arc, LazyLock};
+
 use anyhow::Context as _;
+#[cfg(target_os = "macos")]
+use apple_native_keyring_store::keychain::Store;
 use async_trait::async_trait;
+use keyring_core::{Entry, Error as KeyringError, api::CredentialStoreApi as _};
 use rmcp::transport::{AuthError, CredentialStore, StoredCredentials};
+#[cfg(target_os = "linux")]
+use zbus_secret_service_keyring_store::Store;
 
 const OAUTH_SERVICE: &str = "ai.unrelated.cli.oauth";
 const API_KEY_SERVICE: &str = "ai.unrelated.cli.api-key";
+
+fn keychain_entry(service: &str, context: &str) -> keyring_core::Result<Entry> {
+    static STORE: LazyLock<keyring_core::Result<Arc<Store>>> = LazyLock::new(Store::new);
+    STORE
+        .as_ref()
+        .map_err(|_| KeyringError::NoDefaultStore)?
+        .build(service, context, None)
+}
 
 #[derive(Debug, Clone)]
 pub struct KeychainCredentialStore {
@@ -23,13 +38,13 @@ impl CredentialStore for KeychainCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
         let context = self.context.clone();
         tokio::task::spawn_blocking(move || {
-            let entry = keyring::Entry::new(OAUTH_SERVICE, &context)
+            let entry = keychain_entry(OAUTH_SERVICE, &context)
                 .map_err(|error| keychain_auth_error("open OAuth credentials", &error))?;
             match entry.get_password() {
                 Ok(raw) => serde_json::from_str(&raw).map(Some).map_err(|error| {
                     AuthError::InternalError(format!("invalid keychain credential: {error}"))
                 }),
-                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(KeyringError::NoEntry) => Ok(None),
                 Err(error) => Err(keychain_auth_error("read OAuth credentials", &error)),
             }
         })
@@ -43,7 +58,7 @@ impl CredentialStore for KeychainCredentialStore {
         })?;
         let context = self.context.clone();
         tokio::task::spawn_blocking(move || {
-            let entry = keyring::Entry::new(OAUTH_SERVICE, &context)
+            let entry = keychain_entry(OAUTH_SERVICE, &context)
                 .map_err(|error| keychain_auth_error("open OAuth credentials", &error))?;
             entry
                 .set_password(&raw)
@@ -56,10 +71,10 @@ impl CredentialStore for KeychainCredentialStore {
     async fn clear(&self) -> Result<(), AuthError> {
         let context = self.context.clone();
         tokio::task::spawn_blocking(move || {
-            let entry = keyring::Entry::new(OAUTH_SERVICE, &context)
+            let entry = keychain_entry(OAUTH_SERVICE, &context)
                 .map_err(|error| keychain_auth_error("open OAuth credentials", &error))?;
             match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
                 Err(error) => Err(keychain_auth_error("delete OAuth credentials", &error)),
             }
         })
@@ -68,7 +83,7 @@ impl CredentialStore for KeychainCredentialStore {
     }
 }
 
-fn keychain_auth_error(action: &str, error: &keyring::Error) -> AuthError {
+fn keychain_auth_error(action: &str, error: &KeyringError) -> AuthError {
     AuthError::InternalError(format!(
         "failed to {action} in the native keychain: {error}"
     ))
@@ -81,11 +96,11 @@ fn keychain_task_error(error: &tokio::task::JoinError) -> AuthError {
 pub async fn load_api_key(context: &str) -> anyhow::Result<Option<String>> {
     let context = context.to_string();
     tokio::task::spawn_blocking(move || {
-        let entry = keyring::Entry::new(API_KEY_SERVICE, &context)
+        let entry = keychain_entry(API_KEY_SERVICE, &context)
             .map_err(|error| anyhow::anyhow!("failed to open native keychain: {error}"))?;
         match entry.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(KeyringError::NoEntry) => Ok(None),
             Err(error) => Err(anyhow::anyhow!(
                 "failed to read API key from native keychain: {error}"
             )),
@@ -99,7 +114,7 @@ pub async fn save_api_key(context: &str, value: &str) -> anyhow::Result<()> {
     let context = context.to_string();
     let value = value.to_string();
     tokio::task::spawn_blocking(move || {
-        keyring::Entry::new(API_KEY_SERVICE, &context)
+        keychain_entry(API_KEY_SERVICE, &context)
             .map_err(|error| anyhow::anyhow!("failed to open native keychain: {error}"))?
             .set_password(&value)
             .map_err(|error| anyhow::anyhow!("failed to save API key in native keychain: {error}"))
@@ -111,10 +126,10 @@ pub async fn save_api_key(context: &str, value: &str) -> anyhow::Result<()> {
 pub async fn clear_api_key(context: &str) -> anyhow::Result<()> {
     let context = context.to_string();
     tokio::task::spawn_blocking(move || {
-        let entry = keyring::Entry::new(API_KEY_SERVICE, &context)
+        let entry = keychain_entry(API_KEY_SERVICE, &context)
             .map_err(|error| anyhow::anyhow!("failed to open native keychain: {error}"))?;
         match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
             Err(error) => Err(anyhow::anyhow!(
                 "failed to delete API key from native keychain: {error}"
             )),

@@ -14,6 +14,7 @@ clap = { workspace = true, features = ["derive", "env"] }
 dirs = { workspace = true }
 hex = { workspace = true }
 jsonschema = { workspace = true }
+keyring-core = { workspace = true }
 reqwest = { workspace = true, features = ["form", "json", "rustls"] }
 rpassword = { workspace = true }
 rmcp = { workspace = true, features = ["auth", "client", "server", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
@@ -27,10 +28,10 @@ unrelated-mcp-support = { path = "../mcp-support" }
 webbrowser = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { workspace = true }
+zbus-secret-service-keyring-store = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { workspace = true }
+apple-native-keyring-store = { workspace = true }
 
 [dev-dependencies]
 async-stream = { workspace = true }
