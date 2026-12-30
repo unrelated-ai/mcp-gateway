@@ -1,8 +1,13 @@
 # Changelog
 
+## Web UI 1.2.2
+
+- Updated Alpine musl in the runtime image and minimatch in the lint toolchain.
+
 ## Gateway 1.2.5
 
-- Updated the Linux CLI to use zbus 6.10.0 for a security fix in native credential storage.
+- Updated the Linux CLI to use zbus 6.10.0 for a security fix affecting the native keyring backend.
+- Updated Alpine musl in the Gateway, Operator and Migrator images.
 
 ## Gateway 1.2.4
 

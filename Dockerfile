@@ -157,7 +157,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Stage 3: Gateway runtime
 # -----------------------------------------------------------------------------
 FROM ${ALPINE_IMAGE} AS runtime-base
-RUN apk add --no-cache ca-certificates && apk upgrade --no-cache
+RUN apk add --no-cache ca-certificates && \
+    apk upgrade --no-cache && \
+    apk info -e 'musl>=1.2.6-r5'
 
 FROM runtime-base AS gateway-runtime
 
@@ -199,7 +201,8 @@ RUN apk add --no-cache \
         postgresql-client \
         sqlite \
         tzdata && \
-    apk upgrade --no-cache
+    apk upgrade --no-cache && \
+    apk info -e 'musl>=1.2.6-r5'
 
 WORKDIR /db
 
