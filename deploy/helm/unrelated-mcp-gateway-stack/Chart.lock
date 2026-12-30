@@ -1,18 +1,18 @@
 dependencies:
 - name: unrelated-mcp-gateway-operator
   repository: file://../unrelated-mcp-gateway-operator
-  version: 1.2.4
+  version: 1.2.5
 - name: unrelated-mcp-gateway
   repository: file://../unrelated-mcp-gateway
-  version: 1.2.4
+  version: 1.2.5
 - name: unrelated-mcp-gateway-ui
   repository: file://../unrelated-mcp-gateway-ui
-  version: 1.2.4
+  version: 1.2.5
 - name: unrelated-mcp-postgres
   repository: file://../unrelated-mcp-postgres
-  version: 1.2.4
+  version: 1.2.5
 - name: unrelated-mcp-gateway-managed-fixtures
   repository: file://../unrelated-mcp-gateway-managed-fixtures
-  version: 1.2.4
-digest: sha256:9151775469e71cfd23978f8bf4555d9c806a7b2fd8c7494823203cc6a0906271
-generated: "2026-12-27T09:20:15.505489543Z"
+  version: 1.2.5
+digest: sha256:859fb4917b70bee35e840659ec17975849df79ed103c73ef067cb906b9b57255
+generated: "2026-12-30T08:15:51.942414995Z"
