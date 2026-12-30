@@ -4796,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-cli"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -4834,7 +4834,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-gateway-admin"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -4917,7 +4917,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-mcp-gateway"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4967,7 +4967,7 @@ dependencies = [
 
 [[package]]
 name = "unrelated-mcp-gateway-operator"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "bollard",

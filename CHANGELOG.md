@@ -1,5 +1,9 @@
 # Changelog
 
+## Gateway 1.2.5
+
+- Updated the Linux CLI to use zbus 6.10.0 for a security fix in native credential storage.
+
 ## Gateway 1.2.4
 
 - Restored macOS CLI builds by enabling the native Keychain backend. Linux builds retain the zbus security update.
