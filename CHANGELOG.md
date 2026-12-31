@@ -1,5 +1,9 @@
 # Changelog
 
+## Gateway 1.2.6
+
+- The migrator now uses Alpine’s patched SQLite library for dbmate and the updated SQLite command-line tool.
+
 ## Web UI 1.2.2
 
 - Updated Alpine musl in the runtime image and minimatch in the lint toolchain.

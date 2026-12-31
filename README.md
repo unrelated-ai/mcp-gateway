@@ -80,15 +80,15 @@ The quickest path uses published Docker images and does not require cloning this
 
 ```bash
 curl -fsSL -o mcp-gateway-compose.yml \
-  https://raw.githubusercontent.com/unrelated-ai/mcp-gateway/gateway-v1.2.5/docker-compose.quickstart.yml
+  https://raw.githubusercontent.com/unrelated-ai/mcp-gateway/gateway-v1.2.6/docker-compose.quickstart.yml
 curl -fsSL -o mcp-gateway-images.env \
-  https://raw.githubusercontent.com/unrelated-ai/mcp-gateway/gateway-v1.2.5/deploy/images.env
+  https://raw.githubusercontent.com/unrelated-ai/mcp-gateway/gateway-v1.2.6/deploy/images.env
 ```
 
 2. Start the Gateway and Web UI:
 
 ```bash
-GATEWAY_VERSION=1.2.5 UI_VERSION=1.2.2 \
+GATEWAY_VERSION=1.2.6 UI_VERSION=1.2.2 \
   docker compose --env-file mcp-gateway-images.env -f mcp-gateway-compose.yml up -d
 ```
 
