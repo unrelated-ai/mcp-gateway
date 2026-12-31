@@ -199,7 +199,7 @@ RUN apk add --no-cache \
         mariadb-client \
         mariadb-connector-c \
         postgresql-client \
-        sqlite \
+        'sqlite>=3.54.1-r2' \
         tzdata && \
     apk upgrade --no-cache && \
     apk info -e 'musl>=1.2.6-r5'
