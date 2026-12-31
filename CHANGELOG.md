@@ -2,7 +2,7 @@
 
 ## Gateway 1.2.6
 
-- Updated the Alpine SQLite package in the migrator image to include security fixes.
+- The migrator now uses Alpine’s patched SQLite library for dbmate and the updated SQLite command-line tool.
 
 ## Web UI 1.2.2
 

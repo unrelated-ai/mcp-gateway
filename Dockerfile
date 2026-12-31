@@ -143,7 +143,7 @@ FROM ${GO_IMAGE} AS dbmate-builder
 
 ENV CGO_ENABLED=1
 
-RUN apk add --no-cache build-base git
+RUN apk add --no-cache build-base git 'sqlite-dev>=3.54.1-r2'
 
 # Build with the locked dependency graph so dbmate's transitive security fixes
 # do not have to wait for a new upstream dbmate release.
@@ -151,7 +151,7 @@ WORKDIR /src/migrator
 COPY deploy/migrator/go.mod deploy/migrator/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -mod=readonly -o /go/bin/dbmate github.com/amacneil/dbmate/v2
+    go build -mod=readonly -tags libsqlite3 -o /go/bin/dbmate github.com/amacneil/dbmate/v2
 
 # -----------------------------------------------------------------------------
 # Stage 3: Gateway runtime
@@ -200,6 +200,7 @@ RUN apk add --no-cache \
         mariadb-connector-c \
         postgresql-client \
         'sqlite>=3.54.1-r2' \
+        'sqlite-libs>=3.54.1-r2' \
         tzdata && \
     apk upgrade --no-cache && \
     apk info -e 'musl>=1.2.6-r5'
