@@ -1,5 +1,9 @@
 # Changelog
 
+## Gateway 1.2.6
+
+- Updated the Alpine SQLite package in the migrator image to include security fixes.
+
 ## Web UI 1.2.2
 
 - Updated Alpine musl in the runtime image and minimatch in the lint toolchain.
