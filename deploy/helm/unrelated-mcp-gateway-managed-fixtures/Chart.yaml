@@ -2,10 +2,10 @@ apiVersion: v2
 name: unrelated-mcp-gateway-managed-fixtures
 description: Optional helper chart to seed Managed MCP deployables for local testing.
 type: application
-version: 1.2.6
-appVersion: "1.2.6"
+version: 1.2.7
+appVersion: "1.2.7"
 dependencies:
   - name: unrelated-mcp-images
-    version: 1.2.6
+    version: 1.2.7
     repository: file://../unrelated-mcp-images
     alias: images
