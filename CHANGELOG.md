@@ -1,5 +1,9 @@
 # Changelog
 
+## Gateway 1.2.7
+
+- Updated the Linux CLI to zbus 6.12.0 for a security fix in the native keyring dependency.
+
 ## Gateway 1.2.6
 
 - The migrator now uses Alpine’s patched SQLite library for dbmate and the updated SQLite command-line tool.
